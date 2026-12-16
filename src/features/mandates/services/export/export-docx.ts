@@ -1,5 +1,6 @@
 import { fetchBodyFullNames } from "../reference-data";
 import { groupCitations } from "../citation-groups";
+import { citationSubprogramme } from "../citation-identity";
 import type { ExportDecisionMode } from "@/types";
 import JSZip from "jszip";
 import { readFile } from "fs/promises";
@@ -16,6 +17,47 @@ interface Mandate {
   link: string | null;
   body: string | null;
   docType: string | null;
+}
+
+const ALL_SUBPROGRAMMES = "All Subprogrammes";
+
+// The key a legislative citation gets when it has neither a subprogramme nor
+// a component ("Legislative mandates"). The ppb2027 import stores every
+// programme-level citation that way; the ppb2026 import stored
+// "All Subprogrammes".
+const NO_SUBPROGRAMME_KEY = citationSubprogramme(
+  null,
+  null,
+  "Legislative mandates",
+);
+
+export type ProgrammeLevelRule =
+  | "stored as All Subprogrammes"
+  | "no subprogramme or component"
+  | "addition with no subprogramme key";
+
+/** Why a row's subprogramme key is printed as programme level, or null if it is not. */
+export function programmeLevelRule(
+  subprogramme: string | null,
+): ProgrammeLevelRule | null {
+  // Additions recorded before programme level had a key carry none.
+  if (subprogramme === null) return "addition with no subprogramme key";
+  if (subprogramme.toLowerCase().includes("all subprogrammes"))
+    return "stored as All Subprogrammes";
+  if (subprogramme === NO_SUBPROGRAMME_KEY)
+    return "no subprogramme or component";
+  return null;
+}
+
+export interface DocxExportOptions {
+  /** Symbols printed as their title alone, in one cell, with no symbol column. */
+  titleOnlySymbols?: readonly string[];
+  /** Paragraph after the "Legislative mandates" heading; omitted when unset. */
+  chapeau?: {
+    text: string;
+    /** Paragraph number per entity, e.g. { ECLAC: "21.15" }; none when absent. */
+    paragraphNumbers?: Record<string, string>;
+  };
 }
 
 // Fetch bracket descriptions from meta_title for symbols where the resolved
@@ -176,6 +218,15 @@ function paraH23(text: string): string {
   return `${EMPTY_SINGLETXT}<w:p><w:pPr><w:pStyle w:val="H23"/>${H23_TABS}<w:ind w:left="1267" w:right="1260" w:hanging="1267"/></w:pPr><w:r><w:tab/></w:r><w:r><w:tab/><w:t>${t}</w:t></w:r></w:p>${EMPTY_SINGLETXT}`;
 }
 
+// Numbered paragraph as the fascicle prints it: tab, number, tab, text, with a
+// hanging indent. Without a number the text keeps its indent.
+function paraChapeau(paragraphNumber: string | null, text: string): string {
+  const number = paragraphNumber
+    ? `<w:r><w:t>${escapeXml(paragraphNumber)}</w:t></w:r>`
+    : "";
+  return `${EMPTY_SINGLETXT}<w:p><w:pPr>${H23_TABS}<w:suppressAutoHyphens w:val="0"/><w:spacing w:after="120"/><w:ind w:left="1267" w:hanging="1267"/><w:jc w:val="both"/></w:pPr><w:r><w:tab/></w:r>${number}<w:r><w:tab/><w:t>${escapeXml(text)}</w:t></w:r></w:p>`;
+}
+
 function paraH4(text: string): string {
   const t = escapeXml(text);
   return `${EMPTY_PARA}<w:p><w:pPr><w:pStyle w:val="H4"/><w:ind w:right="1260"/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>${EMPTY_PARA}`;
@@ -214,17 +265,32 @@ function compareByDisplaySymbol(a: Mandate, b: Mandate): number {
   return sa.localeCompare(sb, undefined, { numeric: true });
 }
 
-// Group mandates with identical titles, preserving symbol sort order.
-// Mandates with empty titles are never grouped — each gets its own row.
-function groupByTitle(mandates: Mandate[]): CitationEntry[] {
+// Titles of one series that differ only in spacing, a hyphen inside a word
+// ("co-operation", "peace-keeping") or a final full stop share a row.
+export function seriesTitleKey(title: string): string {
+  return title
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/(\p{L})[-‐‑](\p{L})/gu, "$1$2")
+    .replace(/\.+$/, "");
+}
+
+// Group mandates of one series, preserving symbol sort order. A group shows
+// the title of its latest symbol. Mandates with empty titles, and items
+// printed as their title alone, are never grouped — each gets its own row.
+function groupByTitle(
+  mandates: Mandate[],
+  titleOnly: ReadonlySet<string> = new Set(),
+): CitationEntry[] {
   const sorted = [...mandates].sort(compareByDisplaySymbol);
   const titleMap = new Map<string, Mandate[]>();
   const titleOrder: string[] = [];
   const ungrouped: CitationEntry[] = [];
   for (const m of sorted) {
-    const key = m.title.trim();
-    if (!key) {
-      ungrouped.push({ mandates: [m], title: "" });
+    const key = seriesTitleKey(m.title);
+    if (!key || titleOnly.has(m.symbol)) {
+      ungrouped.push({ mandates: [m], title: m.title.trim() });
       continue;
     }
     if (!titleMap.has(key)) {
@@ -233,10 +299,10 @@ function groupByTitle(mandates: Mandate[]): CitationEntry[] {
     }
     titleMap.get(key)!.push(m);
   }
-  const grouped = titleOrder.map((t) => ({
-    mandates: titleMap.get(t)!,
-    title: t,
-  }));
+  const grouped = titleOrder.map((t) => {
+    const group = titleMap.get(t)!;
+    return { mandates: group, title: group[group.length - 1].title.trim() };
+  });
   // Merge grouped and ungrouped, then sort all entries by first display symbol
   const all = [...grouped, ...ungrouped];
   all.sort((a, b) => compareByDisplaySymbol(a.mandates[0], b.mandates[0]));
@@ -329,6 +395,23 @@ function buildTitleCell(
   return `<w:tc><w:tcPr><w:tcW w:w="3535" w:type="pct"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr><w:p>${CELL_PPR_TITLE}${content}</w:p></w:tc>`;
 }
 
+// One cell across both columns holding the title alone, for items whose
+// "symbol" is not a document symbol (a convention's name, a placeholder).
+function buildTitleOnlyCell(
+  entry: CitationEntry,
+  hyperlinks: Map<string, string>,
+): string {
+  const [m] = entry.mandates;
+  const text = escapeXml(entry.title);
+  let content = textRun(entry.title);
+  if (m.link) {
+    const rId = `rId${hyperlinks.size + 10}`;
+    hyperlinks.set(rId, m.link);
+    content = `<w:hyperlink r:id="${rId}" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:hyperlink>`;
+  }
+  return `<w:tc><w:tcPr><w:tcW w:w="5000" w:type="pct"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr><w:p>${CELL_PPR_SYMBOL}${content}</w:p></w:tc>`;
+}
+
 function textRun(text: string): string {
   return `<w:r><w:rPr><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
 }
@@ -385,6 +468,9 @@ function charterContent(
   return xml;
 }
 
+// A sectPr in a paragraph closes the section before it. Every section starts
+// continuously, the document's last included, so Word balances the columns of
+// each list, the last one too.
 // Continuous section break switching to 2-column layout
 const SECT_BREAK_2COL = `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>`;
 
@@ -397,12 +483,15 @@ const SECT_BREAK_1COL = `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pg
 function citationTable(
   mandates: Mandate[],
   hyperlinks: Map<string, string>,
+  titleOnly: ReadonlySet<string> = new Set(),
 ): string {
-  const entries = groupByTitle(mandates);
+  const entries = groupByTitle(mandates, titleOnly);
 
   let rows = "";
   for (const entry of entries) {
-    rows += `<w:tr>${buildSymbolCell(entry, hyperlinks)}${buildTitleCell(entry, hyperlinks)}</w:tr>`;
+    rows += titleOnly.has(entry.mandates[0].symbol)
+      ? `<w:tr>${buildTitleOnlyCell(entry, hyperlinks)}</w:tr>`
+      : `<w:tr>${buildSymbolCell(entry, hyperlinks)}${buildTitleCell(entry, hyperlinks)}</w:tr>`;
   }
 
   const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tblBorders><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="1408"/><w:gridCol w:w="3397"/></w:tblGrid>${rows}</w:tbl>`;
@@ -414,6 +503,7 @@ function citationTable(
 export async function exportEntityToDocx(
   entityAbbrev: string,
   mode: ExportDecisionMode = "reviewed",
+  options: DocxExportOptions = {},
 ): Promise<Buffer> {
   // Load template
   const templatePath = join(
@@ -436,6 +526,7 @@ export async function exportEntityToDocx(
     hyperlinks,
     bodyFullNames,
     bracketDescs,
+    options,
   );
   if (!content) {
     throw new Error(
@@ -450,6 +541,7 @@ export async function exportEntityToDocx(
   <w:body>
     ${content}
     <w:sectPr>
+      <w:type w:val="continuous"/>
       <w:pgSz w:w="12240" w:h="15840"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
     </w:sectPr>
@@ -492,14 +584,19 @@ function buildEntityContent(
   hyperlinks: Map<string, string>,
   bodyFullNames: Record<string, string>,
   bracketDescs: Record<string, string>,
+  options: DocxExportOptions = {},
 ): string {
+  const titleOnly = new Set(options.titleOnlySymbols ?? []);
   const bySubprog = new Map<string, Mandate[]>();
   const seen = new Set<string>();
 
   for (const row of rows) {
     if (row.entity !== entityAbbrev) continue;
 
-    const subprog = row.subprogramme || "All Subprogrammes";
+    const subprog =
+      row.subprogramme === null || programmeLevelRule(row.subprogramme)
+        ? ALL_SUBPROGRAMMES
+        : row.subprogramme;
     const key = `${subprog}:${row.symbol}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -524,6 +621,12 @@ function buildEntityContent(
 
   let content = "";
   content += paraH1("Legislative mandates");
+  if (options.chapeau) {
+    content += paraChapeau(
+      options.chapeau.paragraphNumbers?.[entityAbbrev] ?? null,
+      options.chapeau.text,
+    );
+  }
 
   for (const subprog of sortedSubprogs) {
     const citations = bySubprog.get(subprog)!;
@@ -542,7 +645,7 @@ function buildEntityContent(
       content +=
         group.body === "Charter"
           ? charterContent(group.citations, hyperlinks)
-          : citationTable(group.citations, hyperlinks);
+          : citationTable(group.citations, hyperlinks, titleOnly);
     }
   }
 
@@ -551,6 +654,7 @@ function buildEntityContent(
 
 export async function exportAllToDocx(
   mode: ExportDecisionMode = "reviewed",
+  options: DocxExportOptions = {},
 ): Promise<Buffer> {
   const templatePath = join(
     process.cwd(),
@@ -587,6 +691,7 @@ export async function exportAllToDocx(
       hyperlinks,
       bodyFullNames,
       bracketDescs,
+      options,
     );
     if (!entityContent) continue;
 
@@ -602,6 +707,7 @@ export async function exportAllToDocx(
   <w:body>
     ${content}
     <w:sectPr>
+      <w:type w:val="continuous"/>
       <w:pgSz w:w="12240" w:h="15840"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
     </w:sectPr>
