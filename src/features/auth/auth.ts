@@ -1,17 +1,9 @@
 import { cookies } from "next/headers";
 import { randomBytes, createHmac, timingSafeEqual } from "crypto";
 import { query, type TransactionQueryFn } from "../../lib/db/db";
+import { AUTH_SECRET } from "@/features/auth/secret";
 
-const AUTH_SECRET = process.env.AUTH_SECRET;
-if (!AUTH_SECRET && process.env.NODE_ENV === "production") {
-  throw new Error("AUTH_SECRET must be set in production");
-}
-const SECRET = AUTH_SECRET || "dev-secret-change-me";
 const COOKIE_NAME = "auth_session";
-
-export function isValidUnEmail(email: string): boolean {
-  return email.toLowerCase().endsWith("@un.org");
-}
 
 export async function isAllowedDomain(email: string): Promise<boolean> {
   const domain = email.toLowerCase().split("@")[1];
@@ -79,7 +71,7 @@ function signSession(userId: string): string {
     userId,
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
   }); // 30 days
-  const sig = createHmac("sha256", SECRET).update(payload).digest("hex");
+  const sig = createHmac("sha256", AUTH_SECRET).update(payload).digest("hex");
   return Buffer.from(payload).toString("base64") + "." + sig;
 }
 
@@ -89,7 +81,7 @@ export function verifySession(token: string): { userId: string } | null {
     if (!payloadB64 || !sig) return null;
 
     const payload = Buffer.from(payloadB64, "base64").toString();
-    const expectedSig = createHmac("sha256", SECRET)
+    const expectedSig = createHmac("sha256", AUTH_SECRET)
       .update(payload)
       .digest("hex");
 

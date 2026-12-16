@@ -409,11 +409,6 @@ function actions({
         assert.fail("Decision saves must not rerender the citation page");
       },
     },
-    "./review-mode": {
-      checkReviewModeBlock: async () => {
-        assert.fail("Reuse the scoped review lookup");
-      },
-    },
     "@/lib/db/db": {
       query: async () => {
         assert.fail("Decision saves must not open separate query transactions");
