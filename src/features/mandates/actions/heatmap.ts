@@ -3,6 +3,7 @@
 import { query } from "@/lib/db/db";
 import { excludePlanOutlineSql } from "@/lib/db/budget-version";
 import { fetchDocumentMetadata } from "@/features/mandates/services/documents/metadata";
+import { getCurrentUser } from "@/features/auth/auth";
 
 export interface SharedMandate {
   symbol: string;
@@ -28,6 +29,9 @@ export async function fetchPairMandates(
   entityA: string,
   entityB: string,
 ): Promise<SharedMandate[]> {
+  const user = await getCurrentUser();
+  if (!user?.isReviewer) throw new Error("Unauthorized");
+
   const rows = await query<PairRow>(
     `WITH ent_sym AS (
        SELECT DISTINCT c.entity,

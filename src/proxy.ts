@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { AUTH_SECRET } from "@/features/auth/secret";
 
 const PUBLIC_PATHS = ["/login", "/verify", "/about"];
 
 async function verifySessionToken(token: string): Promise<boolean> {
   try {
-    const secret = process.env.AUTH_SECRET || "dev-secret-change-me";
     const [payloadB64, sig] = token.split(".");
     if (!payloadB64 || !sig) return false;
 
@@ -14,7 +14,7 @@ async function verifySessionToken(token: string): Promise<boolean> {
 
     const key = await crypto.subtle.importKey(
       "raw",
-      encoder.encode(secret),
+      encoder.encode(AUTH_SECRET),
       { name: "HMAC", hash: "SHA-256" },
       false,
       ["sign"],

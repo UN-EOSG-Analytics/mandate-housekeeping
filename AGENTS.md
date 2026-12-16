@@ -18,14 +18,14 @@ Package manager is **pnpm** (Node app) and **uv** (Python). Do not use npm/pip.
 
 ```bash
 pnpm dev            # Next.js dev server
-pnpm build          # production build (also runs as a pre-commit hook on `main`)
+pnpm build          # production build
 pnpm typecheck      # tsc --noEmit
 pnpm lint           # eslint
 pnpm format         # prettier --write on src/**
 uv sync             # install Python deps for local analysis and DOCX extraction
 ```
 
-There is **no test suite**. Verify changes with `pnpm typecheck` and `pnpm build`. A Husky pre-commit hook runs `pnpm build` only when committing on the `main` branch, so builds must be green before committing to main.
+There is no `pnpm test` script. Offline checks live in `scripts/verify-*.mjs` and `scripts/verify-*.cjs`: each runs real source against stubbed dependencies, with no database, and is run directly (`node scripts/verify-read-transport.mjs`). Verify changes with `pnpm typecheck`, `pnpm lint`, `pnpm build` and the checks for the code you changed. The Husky pre-commit hook (`.husky/pre-commit`) is commented out, so nothing runs automatically on commit.
 
 ## Architecture
 
@@ -39,9 +39,10 @@ The active application has three pieces:
 
 All DB access goes through the raw `pg` pool in [src/lib/db/db.ts](src/lib/db/db.ts): use `query()` and `transaction()`. The pool connects via Azure's built-in PgBouncer on port 6432 (transaction pooling mode); max 10 connections per Vercel function instance. Write parameterized SQL — no named prepared statements, which is also required for PgBouncer transaction pooling compatibility.
 
-Two Postgres schemas:
-- `mandates_housekeeping.*` — this app's own state: `users`, `magic_tokens`, `allowed_domains`, `allowed_reviewers`, `mandate_decisions`, `mandate_comments`, `entity_review_mode`, `review_change_responses`, `docx_uploads`.
-- `ppb2026.*` — shared upstream budget data this app reads: `source_document_citations`, `source_documents`, `source_documents_metadata_clean`, `budget_documents`, `budget_document_versions`.
+Postgres schemas:
+- `mandates_housekeeping.*` — this app's own state (11 tables): `users`, `magic_tokens`, `allowed_domains`, `allowed_reviewers`, `mandate_decisions`, `mandate_comments`, `comment_reads`, `entity_review_mode`, `review_change_responses`, `document_metadata_fallback`, `docx_uploads`.
+- `ppb2026.*` — shared upstream budget data this app reads: `source_document_citations`, `budget_documents`, `budget_document_versions`.
+- `public.*`, `systemchart.*`, `digitallibrary.*` — shared reference data this app reads: `public.unified_documents` and `public.issuing_bodies` (document metadata and bodies), `systemchart.entities`, and `digitallibrary.*` (document versions, series and full text).
 
 The upload UI and HTTP endpoint have been removed. Historical `docx_uploads` rows and stored files remain intact; see [docs/DOCX_UPLOAD.md](docs/DOCX_UPLOAD.md).
 
@@ -75,7 +76,7 @@ The app is organized by feature, each holding `actions/` (`"use server"` server 
 ### Auth
 
 Custom magic-link auth — no third-party auth library.
-- Login is restricted to allowed domains/emails (`allowed_domains`, `allowed_reviewers` tables); `isValidUnEmail` enforces `@un.org`.
+- Login is restricted to email domains listed in the `allowed_domains` table.
 - Reviewer access comes solely from `allowed_reviewers`, regardless of the user’s selected entity. Reviewers may review/comment across entities; only entity members may edit primary submissions. Shared rules live in `src/features/auth/permissions.ts`.
 - A magic token is emailed (SMTP via nodemailer), exchanged for an HMAC-signed session cookie (`auth_session`).
 - Route protection is in [src/proxy.ts](src/proxy.ts) — this is Next.js 16's renamed middleware (`proxy`, not `middleware`). It verifies the cookie via Web Crypto and redirects unauthenticated users to `/about`. Public paths: `/login`, `/verify`, `/about`.
@@ -100,7 +101,7 @@ The unused DOCX ingestion worker, deployment workflow, and workspace configurati
 - Prefer Server Components; add `"use client"` only for interactive parts.
 - Data fetching, calculations, and processing belong in `services/` (and server `actions/`), **not** in components.
 - shadcn/ui: add components with `npx shadcn@latest add <component>`; compose around `components/ui/` primitives rather than editing them.
-- Styling: Tailwind CSS **v4.1** (use current v4 syntax, not v3). Theme tokens and the UN color palette (esp. `un-blue`) live in [src/lib/theme.ts](src/lib/theme.ts); prefer them.
+- Styling: Tailwind CSS **v4** (use current v4 syntax, not v3). Theme tokens and the UN color palette (esp. `un-blue`) live in [src/lib/theme.ts](src/lib/theme.ts); prefer them.
 - Design: left-align, minimal, clear visual hierarchy.
 - Secrets via `.env` / `process.env` only (see `.env.example`: `DATABASE_URL`, `AUTH_SECRET`, SMTP, Azure OpenAI).
 - Don't create parallel infrastructure or hardcode where a global/shared solution exists.
