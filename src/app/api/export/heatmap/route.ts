@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/features/auth/auth";
 import { exportHeatmapXlsx } from "@/features/mandates/services/export/heatmap-export";
 import { getISOTimestamp } from "@/lib/utils";
 
@@ -6,6 +7,11 @@ const XLSX_CONTENT_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export async function GET() {
+  const user = await getCurrentUser();
+  if (!user?.isReviewer) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   try {
     const buffer = await exportHeatmapXlsx();
     const timestamp = getISOTimestamp();

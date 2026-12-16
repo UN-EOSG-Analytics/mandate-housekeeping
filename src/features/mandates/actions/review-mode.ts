@@ -168,30 +168,3 @@ export async function endReviewModeAction(
   if (result.success) revalidatePath(`/entity/${encodeURIComponent(entity)}`);
   return result;
 }
-
-/**
- * Check if entity is under review - for use in decision actions
- * Returns error string if blocked, null if allowed
- */
-export async function checkReviewModeBlock(
-  entity: string,
-  userEmail: string,
-  isReviewer: boolean,
-): Promise<string | null> {
-  // Reviewers can always make changes
-  if (isReviewer) {
-    return null;
-  }
-
-  const rows = await query<{ started_by: string }>(
-    `SELECT started_by FROM mandates_housekeeping.entity_review_mode 
-     WHERE entity = $1 AND ended_at IS NULL`,
-    [entity],
-  );
-
-  if (rows.length > 0) {
-    return "review_mode_blocked";
-  }
-
-  return null;
-}
