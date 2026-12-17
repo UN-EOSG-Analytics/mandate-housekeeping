@@ -192,6 +192,7 @@ test("heatmap exposes named grid cells, roving keyboard focus, and Enter/Space d
     },
     "@/features/mandates/heatmap/heatmap-svg": {},
     "@/components/Tooltip": { Tooltip: "Tooltip" },
+    "@/lib/deployment/marks": load("src/lib/deployment/marks.ts", {}),
   });
   const matrix = {
     entities: entities.map((e) => e.code),
@@ -203,7 +204,8 @@ test("heatmap exposes named grid cells, roving keyboard focus, and Enter/Space d
       matrix,
     ]),
   );
-  const render = () => h.render(() => HeatmapMatrix({ layers }));
+  const render = () =>
+    h.render(() => HeatmapMatrix({ layers, environment: "production" }));
   let tree = render();
   const grid = find(tree, (n) => n.props.role === "grid");
   assert.ok(grid.props["aria-label"]);

@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
+import { deploymentEnvironment } from "./src/lib/deployment/environment";
 
 const dsn = process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -6,8 +7,8 @@ const dsn = process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN;
 if (process.env.NODE_ENV === "production" && dsn) {
   Sentry.init({
     dsn,
-    environment:
-      process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT || process.env.NODE_ENV,
+    // "production" or "staging", from the same check as the database guard.
+    environment: deploymentEnvironment(),
     sendDefaultPii: false,
     tracesSampleRate: 0,
   });

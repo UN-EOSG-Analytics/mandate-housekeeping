@@ -12,9 +12,10 @@ export function HeaderHeight() {
 
     const root = document.documentElement;
     const measure = () => {
+      // Rows offset by the header also clear the staging rail above it.
       root.style.setProperty(
         "--site-header-height",
-        `${header.getBoundingClientRect().height}px`,
+        `calc(var(--staging-rail-height, 0px) + ${header.getBoundingClientRect().height}px)`,
       );
     };
 

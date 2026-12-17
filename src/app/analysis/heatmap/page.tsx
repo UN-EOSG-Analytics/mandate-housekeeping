@@ -10,6 +10,7 @@ import {
   fetchProjectedMatrix,
   diffMatrix,
 } from "@/features/mandates/services/heatmap/co-citation-service";
+import { deploymentEnvironment } from "@/lib/deployment/environment";
 import { HeatmapMatrix } from "./HeatmapMatrix";
 
 export const metadata = {
@@ -60,7 +61,7 @@ export default async function HeatmapPage() {
             with the PPB 2027 draft.
           </p>
         </div>
-        <HeatmapMatrix layers={layers} />
+        <HeatmapMatrix layers={layers} environment={deploymentEnvironment()} />
       </main>
       <FooterFootnote />
     </>

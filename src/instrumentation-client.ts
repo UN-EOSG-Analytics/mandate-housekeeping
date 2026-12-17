@@ -7,8 +7,8 @@ if (
 ) {
   Sentry.init({
     dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-    environment:
-      process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT || process.env.NODE_ENV,
+    // Inlined at build by next.config.ts from deploymentEnvironment().
+    environment: process.env.NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT,
     sendDefaultPii: false,
     tracesSampleRate: 0,
     integrations: [

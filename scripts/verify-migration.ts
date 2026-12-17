@@ -497,6 +497,7 @@ async function main() {
   // every entry point must reject before auth queries or a mutation can run.
   process.env.DATABASE_URL ||=
     "postgresql://offline.invalid/disabled_review_check?sslmode=require";
+  process.env.DEPLOYMENT_ENVIRONMENT ||= "staging";
   const { withBudgetVersion, getReviewWriteError, getBudgetVersion } =
     await import("../src/lib/db/review-cycle");
   const { pool } = await import("../src/lib/db/db");

@@ -55,3 +55,7 @@ GRANT SELECT ON public.unified_documents,
 
 -- Compatibility metadata is read-only, including after blanket/default grants.
 REVOKE INSERT, UPDATE, DELETE ON mandates_housekeeping.document_metadata_fallback FROM mandates_housekeeping_app;
+
+-- Read receipts are written once and never changed: SELECT and INSERT only, as
+-- migration 012 grants on production, so a rebuild from these files matches it.
+REVOKE UPDATE, DELETE ON mandates_housekeeping.comment_reads FROM mandates_housekeeping_app;

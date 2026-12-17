@@ -3,10 +3,12 @@ import Footer from "@/components/core/Footer";
 import { SITE_SUBTITLE, SITE_TITLE } from "@/components/core/Header";
 import { AuthenticatedFeedbackButton } from "@/components/AuthenticatedFeedbackButton";
 import { AnimatedLogo } from "@/components/AnimatedLogo";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import { ProductionAnalytics } from "@/components/core/ProductionAnalytics";
+import { StagingRail } from "@/components/core/StagingRail";
+import { deploymentEnvironment } from "@/lib/deployment/environment";
+import { markTitle } from "@/lib/deployment/marks";
 import type { Metadata, Viewport } from "next";
 import { Roboto } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 
 // https://fonts.google.com/specimen/Roboto
@@ -16,11 +18,20 @@ const roboto = Roboto({
   subsets: ["latin"],
 });
 
+// "[Staging] " before every tab title on staging, pages' own titles included
+// (through the template); production's titles are unchanged. Static metadata,
+// read when the server loads this module, so the head is rendered as before
+// rather than streamed; every route is dynamic, so it is the running
+// deployment's environment, not a build's.
+const environment = deploymentEnvironment();
 export const metadata: Metadata = {
-  title: SITE_TITLE,
+  title: {
+    template: markTitle(environment, "%s"),
+    default: markTitle(environment, SITE_TITLE),
+  },
   description: SITE_SUBTITLE,
   openGraph: {
-    title: SITE_TITLE,
+    title: markTitle(environment, SITE_TITLE),
     description: SITE_SUBTITLE,
     type: "website",
     locale: "en_US",
@@ -47,6 +58,7 @@ export default function RootLayout({
         >
           Skip to main content
         </a>
+        <StagingRail />
         <div id="main-content" className="flex flex-1 flex-col">
           {children}
         </div>
@@ -55,23 +67,7 @@ export default function RootLayout({
         <Suspense fallback={null}>
           <AuthenticatedFeedbackButton />
         </Suspense>
-        {process.env.NEXT_PUBLIC_GA_ID && (
-          <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_ID} />
-        )}
-        {process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID && (
-          <Script
-            id="umami"
-            src={
-              process.env.NEXT_PUBLIC_UMAMI_SCRIPT_URL ||
-              "https://cloud.umami.is/script.js"
-            }
-            strategy="afterInteractive"
-            data-website-id={process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID}
-            data-domains={process.env.NEXT_PUBLIC_UMAMI_DOMAINS || undefined}
-            data-exclude-search="true"
-            data-exclude-hash="true"
-          />
-        )}
+        <ProductionAnalytics />
       </body>
     </html>
   );

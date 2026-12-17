@@ -32,8 +32,10 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env
+# env files (can opt-in for committing if needed); `vercel env pull` writes
+# .env.local, so every variant is ignored but the example
+.env*
+!.env.example
 
 # vercel
 .vercel

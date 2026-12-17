@@ -48,6 +48,20 @@ The upload UI and HTTP endpoint have been removed. Historical `docx_uploads` row
 
 SQL schema and migrations live in [sql/](sql/) (`sql/schema/`, `sql/migrations/`). They are applied manually/externally — there is no migration runner in the app.
 
+#### Which database a run may use
+
+The platform has two databases on one server: `postgres` (live) and `mandates_housekeeping_staging` (staging). [src/lib/deployment/environment.ts](src/lib/deployment/environment.ts) decides which deployment a run is, and nothing else reads `VERCEL_ENV`:
+
+- On Vercel, `VERCEL_ENV=production` is production; `preview` and `development` are staging.
+- A local run sets `DEPLOYMENT_ENVIRONMENT=staging` in `.env` (its only allowed value). With neither variable set, the app refuses to start.
+- `transaction()` in `db.ts` asks the server which database and role each transaction has, and refuses before running anything unless production is on `postgres` as `mandates_housekeeping_app`, or staging on `mandates_housekeeping_staging` as `mandates_housekeeping_staging_app`. A local script may read live only as the app role, inside `withReadOnlyDatabase`, on a read-only connection.
+- Each call through `transaction()` sends exactly one SQL statement (the extended protocol refuses more).
+- Staging's `AUTH_SECRET` begins `staging-`; production's must not.
+- Staging is marked by an amber rail, "[Staging]" in titles and the sign-in email, `staging-` before download names, and a line inside Word and Excel files. Downloads go through `downloadResponse()` in [src/lib/deployment/download.ts](src/lib/deployment/download.ts); a client-side download names its file with `markDownloadName()`.
+- `pnpm build` and the checks in a worktree with no `.env` pass placeholders: `DEPLOYMENT_ENVIRONMENT=staging`, `AUTH_SECRET=staging-placeholder`, and a `DATABASE_URL`.
+
+In a git worktree, install with `HUSKY=0 pnpm install`, so husky does not write `core.hooksPath` into the shared git config.
+
 #### Querying the DB from the shell
 
 To run ad-hoc queries, use the **`DATABASE_URL_CLAUDE`** env var (not `DATABASE_URL`):
@@ -103,5 +117,5 @@ The unused DOCX ingestion worker, deployment workflow, and workspace configurati
 - shadcn/ui: add components with `npx shadcn@latest add <component>`; compose around `components/ui/` primitives rather than editing them.
 - Styling: Tailwind CSS **v4** (use current v4 syntax, not v3). Theme tokens and the UN color palette (esp. `un-blue`) live in [src/lib/theme.ts](src/lib/theme.ts); prefer them.
 - Design: left-align, minimal, clear visual hierarchy.
-- Secrets via `.env` / `process.env` only (see `.env.example`: `DATABASE_URL`, `AUTH_SECRET`, SMTP, Azure OpenAI).
+- Secrets via `.env` / `process.env` only (see `.env.example`: `DEPLOYMENT_ENVIRONMENT`, `DATABASE_URL`, `AUTH_SECRET`, SMTP, Azure OpenAI).
 - Don't create parallel infrastructure or hardcode where a global/shared solution exists.

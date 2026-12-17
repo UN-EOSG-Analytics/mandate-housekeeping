@@ -52,6 +52,15 @@ function exportRoute(file, service, exportName, user) {
     },
     "@/lib/utils": { getISOTimestamp: () => "2026-12-15T00-00-00" },
     "@/features/auth/auth": { getCurrentUser: async () => user },
+    "@/lib/deployment/download": {
+      downloadResponse: async (buffer, { contentType, fileName }) =>
+        new StubResponse(buffer, {
+          headers: {
+            "Content-Type": contentType,
+            "Content-Disposition": `attachment; filename="${fileName}"`,
+          },
+        }),
+    },
   });
   return { route, calls };
 }
@@ -119,9 +128,17 @@ test("heatmap pair lookups refuse non-reviewers before querying", async () => {
   assert.equal(h.queries.length, 1);
 });
 
-// The session secret, loaded with a controlled environment.
+// The session secret, loaded with a controlled environment. The secret's
+// mark against the environment is tested in verify-deployment-environment.mjs;
+// here every run is a declared local (staging) run with a marked secret.
+const environmentModule = (env) =>
+  load("src/lib/deployment/environment.ts", {}, { process: { env } });
 const secretModule = (env) =>
-  load("src/features/auth/secret.ts", {}, { process: { env } });
+  load(
+    "src/features/auth/secret.ts",
+    { "../../lib/deployment/environment": environmentModule(env) },
+    { process: { env } },
+  );
 
 function withSecret(dependencies, env) {
   return Object.defineProperty(dependencies, "@/features/auth/secret", {
@@ -185,7 +202,10 @@ function signWith(secret) {
 }
 
 const MISSING_SECRET = ["development", "production", "test"].flatMap(
-  (NODE_ENV) => [{ NODE_ENV }, { NODE_ENV, AUTH_SECRET: "" }],
+  (NODE_ENV) => [
+    { NODE_ENV, DEPLOYMENT_ENVIRONMENT: "staging" },
+    { NODE_ENV, DEPLOYMENT_ENVIRONMENT: "staging", AUTH_SECRET: "" },
+  ],
 );
 
 for (const [name, loadWith] of [
@@ -197,12 +217,21 @@ for (const [name, loadWith] of [
     for (const env of MISSING_SECRET) {
       assert.throws(() => loadWith(env), /AUTH_SECRET/, env.NODE_ENV);
     }
-    assert.doesNotThrow(() => loadWith({ AUTH_SECRET: "configured" }));
+    assert.doesNotThrow(() =>
+      loadWith({
+        DEPLOYMENT_ENVIRONMENT: "staging",
+        AUTH_SECRET: "staging-configured",
+      }),
+    );
   });
 }
 
 test("the proxy admits sessions signed by auth and refuses forged or missing ones", async () => {
-  const env = { NODE_ENV: "production", AUTH_SECRET: "configured-secret" };
+  const env = {
+    NODE_ENV: "production",
+    DEPLOYMENT_ENVIRONMENT: "staging",
+    AUTH_SECRET: "staging-configured-secret",
+  };
   const { auth, jar } = authModule(env);
   await auth.createSession("u1");
   const signed = jar.get("auth_session");

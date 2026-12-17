@@ -18,6 +18,9 @@ async function main() {
   }
   target.searchParams.set("options", "-c default_transaction_read_only=on");
   process.env.DATABASE_URL = target.toString();
+  // A local run is staging; db.ts admits the live database to it only for
+  // this: read-only, as the app role, inside withReadOnlyDatabase.
+  process.env.DEPLOYMENT_ENVIRONMENT = "staging";
   const { withBudgetVersion } = await import("../src/lib/db/review-cycle");
   const { query, pool, withReadOnlyDatabase } =
     await import("../src/lib/db/db");

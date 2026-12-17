@@ -27,6 +27,8 @@ import {
   DEFAULT_GREW_COLOR,
 } from "@/features/mandates/heatmap/color-scale";
 import { buildHeatmapSvg } from "@/features/mandates/heatmap/heatmap-svg";
+import type { DeploymentEnvironment } from "@/lib/deployment/environment";
+import { markDownloadName, markTitle } from "@/lib/deployment/marks";
 import { Tooltip } from "@/components/Tooltip";
 
 const DEFAULT_COLORS: Record<string, string> = {
@@ -102,7 +104,10 @@ const CELL = 18;
 const COLHEAD_H = 62; // top label gutter height
 const LABEL_W = COLHEAD_H; // left label gutter width — kept equal to the header height
 
-export function HeatmapMatrix({ layers }: HeatmapPayload) {
+export function HeatmapMatrix({
+  layers,
+  environment,
+}: HeatmapPayload & { environment: DeploymentEnvironment }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const gridHelpId = useId();
   const [focusedCell, setFocusedCell] = useState("");
@@ -285,12 +290,15 @@ export function HeatmapMatrix({ layers }: HeatmapPayload) {
       bandColor: (s) => (s === "other" ? crossColor : colorFor(s)),
       bandLabel: (s) => SECTION_META[s].label,
       legend: legendItems,
-      title: `Overlapping mandate citations — ${layer.label}`,
+      title: markTitle(
+        environment,
+        `Overlapping mandate citations — ${layer.label}`,
+      ),
     });
     const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `cocitation_${layerId}.svg`;
+    link.download = markDownloadName(environment, `cocitation_${layerId}.svg`);
     link.click();
     URL.revokeObjectURL(url);
   }

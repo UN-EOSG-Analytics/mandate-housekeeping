@@ -40,7 +40,7 @@ export async function Header({
       homeLabel={SITE_TITLE}
       showMobileMenu={false}
       transparency="none"
-      className="sticky top-0 z-40 py-4 [&_.text-wordmark>span]:font-light"
+      className="sticky top-[var(--staging-rail-height,0px)] z-40 py-4 [&_.text-wordmark>span]:font-light"
       containerClassName={`${widthClass} flex-wrap px-3 sm:px-4`}
     >
       <HeaderHeight />

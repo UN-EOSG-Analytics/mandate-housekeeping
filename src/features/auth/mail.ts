@@ -1,4 +1,6 @@
 import { SITE_TITLE } from "@/components/core/Header";
+import { deploymentEnvironment } from "@/lib/deployment/environment";
+import { markTitle } from "@/lib/deployment/marks";
 import { getBaseUrl } from "@/lib/get-base-url";
 import nodemailer from "nodemailer";
 
@@ -16,12 +18,15 @@ export async function sendMagicLink(email: string, token: string) {
   const baseUrl = await getBaseUrl();
   const link = `${baseUrl}/verify?token=${token}`;
   const logoUrl = `${baseUrl}/images/UN_Logo_Stacked_Colour_English.svg`;
+  // "[Staging] " before the site's name on staging; production's is unchanged.
+  const env = deploymentEnvironment();
+  const siteName = markTitle(env, SITE_TITLE);
 
   await transporter.sendMail({
-    from: `"${SITE_TITLE}" <${process.env.SMTP_FROM || process.env.SMTP_USER}>`,
+    from: `"${siteName}" <${process.env.SMTP_FROM || process.env.SMTP_USER}>`,
     to: email,
-    subject: `Sign in to ${SITE_TITLE}`,
-    text: `${SITE_TITLE}\n\nClick here to sign in: ${link}\n\nThis link expires in 15 minutes.\n\nIf you did not request this email, you can safely ignore it.`,
+    subject: markTitle(env, `Sign in to ${SITE_TITLE}`),
+    text: `${siteName}\n\nClick here to sign in: ${link}\n\nThis link expires in 15 minutes.\n\nIf you did not request this email, you can safely ignore it.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -38,7 +43,7 @@ export async function sendMagicLink(email: string, token: string) {
                 <img src="${logoUrl}" alt="UN" width="120" style="display:block;" />
               </td>
               <td style="vertical-align:middle;">
-                <div style="font-size:20px;font-weight:700;color:#000000;line-height:1.2;">${SITE_TITLE}</div>
+                <div style="font-size:20px;font-weight:700;color:#000000;line-height:1.2;">${siteName}</div>
               </td>
             </tr>
           </table>

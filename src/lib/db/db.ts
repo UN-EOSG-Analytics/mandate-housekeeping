@@ -1,9 +1,25 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Pool, type PoolConfig } from "pg";
+import { captureException } from "@sentry/nextjs";
+import { Pool, type PoolConfig, type QueryConfig } from "pg";
 import { getBudgetVersion, isReviewEnabled } from "./review-cycle";
 import { KNOWN_BUDGET_VERSIONS, type BudgetVersion } from "./budget-version";
+import {
+  assertDatabaseIdentity,
+  currentDeployment,
+  DatabaseGuardError,
+  type DatabaseIdentity,
+} from "../deployment/environment";
 
 const readOnlyContext = new AsyncLocalStorage<boolean>();
+
+/**
+ * Transaction and session control never goes through a transaction's query
+ * function: a COMMIT, a SET ROLE or a SET SESSION CHARACTERISTICS would leave
+ * the transaction the guard checked. The first keyword is read, past any
+ * leading comments; nothing in src/ sends such a statement through `tx`.
+ */
+const TRANSACTION_CONTROL =
+  /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(COMMIT|END|ROLLBACK|ABORT|BEGIN|START|SAVEPOINT|RELEASE|PREPARE|SET|RESET|DISCARD)\b/i;
 
 /** Audit scripts can enforce explicit READ ONLY transactions across all services. */
 export function withReadOnlyDatabase<T>(fn: () => T): T {
@@ -49,6 +65,10 @@ function getConnectionString(): string {
  * - connectionTimeoutMillis: 5s — fail fast if PgBouncer is overloaded
  * - allowExitOnIdle: true — clean Node exit between invocations
  */
+// Which deployment this is, read at load: an undeclared or contradictory
+// environment stops the module, and so the build and every request.
+const deployment = currentDeployment();
+
 const poolConfig: PoolConfig = {
   connectionString: getConnectionString(),
   max: 10,
@@ -105,10 +125,27 @@ export async function transaction<T>(
     );
     // SET LOCAL is transaction scoped: safe with PgBouncer and pooled connections.
     // RLS scopes every workflow table, including joins, aggregates and ID lookups.
-    await client.query("SELECT set_config('app.budget_version', $1, true)", [
-      selectedVersion,
-    ]);
+    // The same statement asks the server which database and role this
+    // transaction really has; the guard refuses before the caller's code runs.
+    const identity = await client.query<DatabaseIdentity>(
+      `SELECT set_config('app.budget_version', $1, true) AS budget_version,
+              current_database() AS database_name,
+              current_user AS role_name,
+              session_user AS session_role_name,
+              current_setting('transaction_read_only') AS read_only,
+              current_setting('default_transaction_read_only') AS default_read_only`,
+      [selectedVersion],
+    );
+    assertDatabaseIdentity(deployment, identity.rows[0], {
+      readOnlyContext: readOnlyContext.getStore() === true,
+    });
     const txQuery: TransactionQueryFn = async (text, params) => {
+      const control = TRANSACTION_CONTROL.exec(text);
+      if (control) {
+        throw new DatabaseGuardError(
+          `Database guard: ${control[1].toUpperCase()} is transaction or session control and is not sent inside a checked transaction. Nothing was run.`,
+        );
+      }
       if (
         !isReviewEnabled(selectedVersion) &&
         /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+mandates_housekeeping\.(?:mandate_decisions|mandate_comments|entity_review_mode|review_change_responses|docx_uploads)\b/i.test(
@@ -117,7 +154,15 @@ export async function transaction<T>(
       ) {
         throw new Error("Review is disabled for this budget cycle");
       }
-      const result = await client.query(text, params);
+      // The extended protocol takes exactly one statement per call, so a text
+      // such as "COMMIT; INSERT ..." is refused by the server instead of
+      // ending the checked transaction and running on.
+      const config: QueryConfig & { queryMode: "extended" } = {
+        text,
+        values: params ?? [],
+        queryMode: "extended",
+      };
+      const result = await client.query(config);
       return result.rows;
     };
     const result = await fn(txQuery);
@@ -125,10 +170,15 @@ export async function transaction<T>(
     return result;
   } catch (error) {
     await client.query("ROLLBACK");
+    if (error instanceof DatabaseGuardError) {
+      // Some callers catch every error (the sign-in action does), so report a
+      // refusal here, where it happens.
+      console.error(error.message);
+      captureException(error);
+    }
     throw error;
   } finally {
     client.release();
   }
 }
 
-export default pool;

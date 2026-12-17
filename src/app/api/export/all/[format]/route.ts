@@ -9,6 +9,7 @@ import {
 } from "@/features/mandates/services/export/export-excel";
 import { exportAllToDocx } from "@/features/mandates/services/export/export-docx";
 import { getISOTimestamp } from "@/lib/utils";
+import { downloadResponse } from "@/lib/deployment/download";
 
 const CONTENT_TYPES = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -64,11 +65,11 @@ export async function GET(
     const timestamp = getISOTimestamp();
     const modeLabel =
       mode === "entity" ? "entity_submission" : "reviewed_outcome";
-    return new NextResponse(new Uint8Array(buffer), {
-      headers: {
-        "Content-Type": contentType,
-        "Content-Disposition": `attachment; filename="${timestamp}_submissions_ppb${SUBMISSION_CYCLES[budgetVersion].year}_all_${modeLabel}_legislative_mandates.${format}"`,
-      },
+    // Awaited, so a failed staging mark reaches this route's catch.
+    return await downloadResponse(buffer, {
+      contentType,
+      fileName: `${timestamp}_submissions_ppb${SUBMISSION_CYCLES[budgetVersion].year}_all_${modeLabel}_legislative_mandates.${format}`,
+      format,
     });
   } catch (error) {
     console.error("Export error:", error);
