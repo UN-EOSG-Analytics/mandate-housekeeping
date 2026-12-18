@@ -1,6 +1,9 @@
 // The deployment environment, the database guard, the session secret's mark
 // and every mark of staging: real source transpiled, every dependency
-// stubbed. No database, network or file outside the repository is touched.
+// stubbed. No database, network or file outside the repository is touched,
+// but for fixtures and renders written to the system's temporary folder.
+// Where LibreOffice and pdftotext are installed, staged Word files are also
+// rendered to PDF and read page by page; elsewhere that one test is skipped.
 //
 // Run from the repository root:
 //   node --test scripts/verify-deployment-environment.mjs
@@ -11,12 +14,12 @@
 // same file at 0c622e5 (before this change), loaded from git.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { createFixtureDb, loadCapture } from "./word-export-bench/fixture-db.mjs";
 import { createAppLoader, nextCacheStub } from "./word-export-bench/load-app-module.mjs";
@@ -112,14 +115,14 @@ class StubResponse {
 }
 const nextServer = { NextResponse: StubResponse, connection: async () => {} };
 
-const downloadModule = (env) =>
+const downloadModule = (env, { source } = {}) =>
   load("src/lib/deployment/download.ts", {
     "next/server": nextServer,
     exceljs: ExcelJS,
     jszip: JSZip,
     "./environment": envModule(env),
     "./marks": marks,
-  });
+  }, {}, { source });
 
 // ---------------------------------------------------------------------------
 // A stand-in for pg: records every call and answers the identity statement.
@@ -865,7 +868,72 @@ async function partsOf(buffer) {
   return parts;
 }
 
-test("staging's Word files carry the header on every section, content unchanged", async () => {
+// The line inside staged files, as ruled by Matt on 17 Dec 2026.
+const STAGED_LINE = /TEST COPY from the staging platform\. Not live data; do not circulate\. Exported \d{4}-\d\d-\d\d \d\d:\d\d UTC\./;
+const STAGED_AT = new Date("2026-12-17T09:05:00Z");
+
+test("the line inside staged files is the ruled wording, from marks.ts alone", () => {
+  assert.equal(
+    marks.stagingDocumentLine(STAGED_AT),
+    "TEST COPY from the staging platform. Not live data; do not circulate. Exported 2026-12-17 09:05 UTC.",
+  );
+  assert.equal(marks.STAGING_DOCUMENT_TITLE, "TEST COPY");
+  // The rail and popover keep their wording.
+  assert.equal(marks.STAGING_RAIL_TEXT, "Staging: not the live platform");
+  assert.match(marks.STAGING_POPOVER_TEXT, /^This is a staging copy of the Mandate Housekeeping Platform/);
+  // No other source file spells the line or the old one.
+  assert.deepEqual(files(grep("TEST COPY|STAGING COPY|not from the live Mandate", ["src"])), ["src/lib/deployment/marks.ts"]);
+});
+
+// Every kind of header, each its own part: Word shows "default" on odd pages
+// only when settings.xml has evenAndOddHeaders (the template has), "even" on
+// even pages, and "first" on a title page.
+const STAGING_HEADERS = [
+  ["default", "rIdStagingHeader", "header-staging.xml"],
+  ["even", "rIdStagingHeaderEven", "header-staging-even.xml"],
+  ["first", "rIdStagingHeaderFirst", "header-staging-first.xml"],
+];
+const stagingReference = (type, id) => `<w:headerReference w:type="${type}" r:id="${id}"/>`;
+const sectionsIn = (xml) => xml.match(/<w:sectPr\b[^>]*?(?:\/>|>[\s\S]*?<\/w:sectPr>)/g) ?? [];
+
+/** Every section carries each kind of staging header exactly once. */
+function assertEverySectionMarked(xml, label) {
+  const sections = sectionsIn(xml);
+  assert.ok(sections.length > 0, `${label}: has sections`);
+  sections.forEach((section, i) => {
+    for (const [type, id] of STAGING_HEADERS) {
+      assert.equal(section.split(stagingReference(type, id)).length - 1, 1, `${label}: section ${i + 1} has the ${type} header`);
+    }
+  });
+  return sections.length;
+}
+
+/**
+ * A DESA-sized document from the real export: the synthetic all-entities
+ * body repeated, so it runs past ten pages and a hundred sections, with
+ * optional edits to its section breaks and settings.
+ */
+async function desaSized(buffer, { copies = 5, document = (x) => x, settings = (x) => x } = {}) {
+  const zip = await JSZip.loadAsync(buffer);
+  const xml = await zip.file("word/document.xml").async("string");
+  const start = xml.indexOf("<w:body>") + "<w:body>".length;
+  const last = xml.lastIndexOf("<w:sectPr");
+  assert.ok(start > 8 && last > start, "the body and its final section are found");
+  zip.file("word/document.xml", document(xml.slice(0, start) + xml.slice(start, last).repeat(copies) + xml.slice(last)));
+  zip.file("word/settings.xml", settings(await zip.file("word/settings.xml").async("string")));
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
+const SECTION_VARIANTS = {
+  "as exported (continuous breaks)": {},
+  "new-page breaks": { document: (x) => x.replaceAll('<w:type w:val="continuous"/>', '<w:type w:val="nextPage"/>') },
+  "new-page breaks and a title page in every section": {
+    document: (x) => x.replaceAll('<w:type w:val="continuous"/>', '<w:type w:val="nextPage"/>').replace(/<\/w:sectPr>/g, "<w:titlePg/></w:sectPr>"),
+  },
+  "no odd-and-even setting": { settings: (x) => x.replace("<w:evenAndOddHeaders/>", "") },
+};
+
+test("staging's Word files carry every kind of header on every section, content unchanged", async () => {
   for (const original of [await realDocx(), await realAllDocx()]) {
     const route = routeModule(ROUTES[0][0], PREVIEW, { docx: original });
     const response = await callRoute(route, ROUTES[0][0], "docx", "reviewed");
@@ -874,26 +942,102 @@ test("staging's Word files carry the header on every section, content unchanged"
     const marked = Buffer.from(response.body);
     const before = await partsOf(original);
     const after = await partsOf(marked);
+    // Why "default" alone was not enough: the template shows it on odd pages only.
+    assert.match(before["word/settings.xml"], /<w:evenAndOddHeaders\/>/);
     const sections = (before["word/document.xml"].match(/<w:sectPr[\s>/]/g) ?? []).length;
     assert.ok(sections >= 2, "the export writes several sections");
-    assert.equal((after["word/document.xml"].match(/<w:headerReference w:type="default" r:id="rIdStagingHeader"\/>/g) ?? []).length, sections);
-    assert.equal((after["word/document.xml"].match(/<w:sectPr>(?!<w:headerReference)/g) ?? []).length, 0);
-    assert.match(after["word/header-staging.xml"], /STAGING COPY: not from the live Mandate Housekeeping Platform\. Exported \d{4}-\d\d-\d\d \d\d:\d\d UTC\./);
-    assert.match(after["word/_rels/document.xml.rels"], /Id="rIdStagingHeader" Type="[^"]+\/header" Target="header-staging\.xml"/);
-    assert.match(after["[Content_Types].xml"], /PartName="\/word\/header-staging\.xml" ContentType="application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.header\+xml"/);
+    assert.equal(assertEverySectionMarked(after["word/document.xml"], "export"), sections);
+    for (const [, id, part] of STAGING_HEADERS) {
+      assert.match(after[`word/${part}`], STAGED_LINE);
+      assert.match(after["word/_rels/document.xml.rels"], new RegExp(`Id="${id}" Type="[^"]+/header" Target="${part.replace(".", "\\.")}"`));
+      assert.match(after["[Content_Types].xml"], new RegExp(`PartName="/word/${part.replace(".", "\\.")}" ContentType="application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.header\\+xml"`));
+    }
     for (const name of Object.keys(before)) {
       if (!["word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"].includes(name)) {
         assert.equal(after[name], before[name], `${name} untouched`);
       }
     }
+    assert.deepEqual(
+      Object.keys(after).filter((n) => !(n in before)).sort(),
+      STAGING_HEADERS.map(([, , part]) => `word/${part}`).sort(),
+      "the only new parts are the three headers",
+    );
     assert.equal(
-      after["word/document.xml"].replace(/<w:headerReference w:type="default" r:id="rIdStagingHeader"\/>/g, ""),
+      after["word/document.xml"].replace(/<w:headerReference w:type="(?:default|even|first)" r:id="rIdStagingHeader(?:Even|First)?"\/>/g, ""),
       before["word/document.xml"],
-      "the only change to the document is the header reference",
+      "the only change to the document is the header references",
     );
     assert.deepEqual((await docxOutline(marked)).lines, (await docxOutline(original)).lines);
   }
 });
+
+test("a DESA-sized Word file is marked on every section, whatever its breaks and settings", async () => {
+  const { markExportFile } = downloadModule(PREVIEW);
+  for (const [name, edits] of Object.entries(SECTION_VARIANTS)) {
+    const document = (await partsOf(await markExportFile("docx", await desaSized(await realAllDocx(), edits), STAGED_AT)))["word/document.xml"];
+    assert.ok(assertEverySectionMarked(document, name) > 100, `${name}: over a hundred sections`);
+  }
+});
+
+// Rendering, where LibreOffice and pdftotext are installed: every page of the
+// DESA-sized file, in each variant, shows the line. The transform as first
+// deployed (d040ecf) is rendered too, as the control that the check sees an
+// unmarked page.
+function onPath(name) {
+  try {
+    const out = execFileSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return out.split(/\r?\n/)[0].trim() || null;
+  } catch {
+    return null;
+  }
+}
+const SOFFICE = [process.env.SOFFICE, "C:/Program Files/LibreOffice/program/soffice.exe", "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+  .find((p) => p && existsSync(p)) ?? onPath("soffice");
+const PDFTOTEXT = onPath("pdftotext");
+
+/** Renders the files to PDF in one LibreOffice run; for each, which pages lack the line. */
+function pagesWithout(dir, names, line) {
+  execFileSync(SOFFICE, [
+    `-env:UserInstallation=${pathToFileURL(path.join(dir, "profile")).href}`,
+    "--headless", "--convert-to", "pdf", "--outdir", dir,
+    ...names.map((n) => path.join(dir, `${n}.docx`)),
+  ], { stdio: "ignore", timeout: 900_000 });
+  const squash = (s) => s.replace(/\s+/g, "");
+  return Object.fromEntries(names.map((n) => {
+    const text = execFileSync(PDFTOTEXT, ["-enc", "UTF-8", "-layout", path.join(dir, `${n}.pdf`), "-"], { encoding: "utf8", maxBuffer: 1 << 28 });
+    const pages = text.split("\f");
+    if (!pages.at(-1).trim()) pages.pop();
+    const missing = pages.flatMap((p, i) => (squash(p).includes(squash(line)) ? [] : [i + 1]));
+    return [n, { pages: pages.length, missing }];
+  }));
+}
+
+test(
+  "rendered by LibreOffice, every page of a DESA-sized staged Word file shows the line",
+  { skip: SOFFICE && PDFTOTEXT ? false : "LibreOffice (soffice) or pdftotext not found", timeout: 900_000 },
+  async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "staging-mark-render-"));
+    const now = downloadModule(PREVIEW);
+    const first = downloadModule(PREVIEW, {
+      source: execFileSync("git", ["show", "d040ecf:src/lib/deployment/download.ts"], { cwd: REPO, encoding: "utf8" }),
+    });
+    const names = [];
+    for (const [i, [name, edits]] of Object.entries(SECTION_VARIANTS).entries()) {
+      writeFileSync(path.join(dir, `variant-${i}.docx`), await now.markExportFile("docx", await desaSized(await realAllDocx(), edits), STAGED_AT));
+      names.push([`variant-${i}`, name]);
+    }
+    writeFileSync(path.join(dir, "control.docx"), await first.markExportFile("docx", await desaSized(await realAllDocx()), STAGED_AT));
+    const result = pagesWithout(dir, [...names.map(([n]) => n), "control"], marks.stagingDocumentLine(STAGED_AT));
+    for (const [file, name] of names) t.diagnostic(`${name}: ${result[file].pages} pages, unmarked ${JSON.stringify(result[file].missing)}`);
+    t.diagnostic(`control (d040ecf): ${result.control.pages} pages, unmarked ${JSON.stringify(result.control.missing)}`);
+    for (const [file, name] of names) {
+      assert.ok(result[file].pages >= 10, `${name}: ${result[file].pages} pages, DESA-sized`);
+      assert.deepEqual(result[file].missing, [], `${name}: every page of ${result[file].pages} shows the line`);
+    }
+    assert.ok(result.control.missing.length > 0, "the control: the first transform leaves pages unmarked");
+    assert.deepEqual(result.control.missing, result.control.missing.filter((p) => p % 2 === 0), "and they are the even pages");
+  },
+);
 
 test("the Word mark refuses what it does not understand, and the route fails closed", async () => {
   const { markExportFile } = downloadModule(PREVIEW);
@@ -908,7 +1052,13 @@ test("the Word mark refuses what it does not understand, and the route fails clo
   const xml = await selfClosing.file("word/document.xml").async("string");
   selfClosing.file("word/document.xml", xml.replace("<w:sectPr>", '<w:sectPr w:rsidR="1"/><w:sectPr>'));
   const marked = await partsOf(await markExportFile("docx", await selfClosing.generateAsync({ type: "nodebuffer" }), new Date()));
-  assert.match(marked["word/document.xml"], /<w:sectPr w:rsidR="1"><w:headerReference[^>]*\/><\/w:sectPr>/);
+  assert.match(marked["word/document.xml"], /<w:sectPr w:rsidR="1">(?:<w:headerReference[^>]*\/>){3}<\/w:sectPr>/);
+  // A file already carrying any one of the staging parts is refused.
+  for (const [, , part] of STAGING_HEADERS) {
+    const partOnly = await JSZip.loadAsync(await realDocx());
+    partOnly.file(`word/${part}`, "<w:hdr/>");
+    await assert.rejects(markExportFile("docx", await partOnly.generateAsync({ type: "nodebuffer" }), new Date()), /already marked/);
+  }
 
   const route = routeModule(ROUTES[0][0], PREVIEW, { docx: Buffer.from("not a zip") });
   const original = console.error;
@@ -918,6 +1068,47 @@ test("the Word mark refuses what it does not understand, and the route fails clo
   } finally {
     console.error = original;
   }
+});
+
+/**
+ * The Cover's first row: one amber, wrapped cell across the used columns,
+ * tall enough for the line, on a sheet with a view (Excel reads a custom
+ * height at two thirds on a sheet with none).
+ */
+function assertCoverLine(cover, columns) {
+  const last = String.fromCharCode(64 + columns);
+  const merges = cover.model.merges.filter((m) => /^[A-Z]+1:/.test(m));
+  assert.deepEqual(merges, columns > 1 ? [`A1:${last}1`] : [], "row 1's merge spans the used columns");
+  for (let c = 1; c <= columns; c++) {
+    const cell = cover.getCell(1, c);
+    assert.equal(cell.master.address, "A1", `${cell.address} belongs to A1`);
+  }
+  const a1 = cover.getCell("A1");
+  assert.equal(a1.fill.fgColor.argb, "FFFBBF24");
+  assert.equal(a1.alignment.wrapText, true);
+  assert.equal(a1.font.bold, true);
+  let width = 0;
+  for (let c = 1; c <= columns; c++) width += cover.getColumn(c).width ?? 8.43;
+  const lines = Math.ceil((String(a1.value).length * 1.15) / width);
+  assert.equal(cover.getRow(1).height, 16 * lines + 4);
+  assert.ok(cover.views.length >= 1, "the Cover has a view");
+}
+
+test("a one-column Cover gets the line unmerged, its height for one line", async () => {
+  const wb = new ExcelJS.Workbook();
+  const c = wb.addWorksheet("Cover");
+  c.getCell("A1").value = "Overlapping mandate citations";
+  c.getCell("A5").value = "A long note.";
+  c.getColumn(1).width = 120;
+  wb.addWorksheet("Matrix").addRow(["x"]);
+  const { markExportFile } = downloadModule(PREVIEW);
+  const after = new ExcelJS.Workbook();
+  await after.xlsx.load(await markExportFile("xlsx", Buffer.from(await wb.xlsx.writeBuffer()), STAGED_AT));
+  const cover = after.getWorksheet("Cover");
+  assertCoverLine(cover, 1);
+  assert.equal(cover.getRow(1).height, 20);
+  assert.equal(cover.getCell("A2").value, "Overlapping mandate citations");
+  assert.equal(cover.getColumn(1).width, 120);
 });
 
 test("staging's Excel files carry the line on Cover and a printed mark on every sheet", async () => {
@@ -933,17 +1124,19 @@ test("staging's Excel files carry the line on Cover and a printed mark on every 
   const before = await read(original);
   const after = await read(Buffer.from(response.body));
   const cover = after.getWorksheet("Cover");
-  assert.match(cover.getCell("A1").value, /^STAGING COPY: not from the live Mandate Housekeeping Platform\./);
+  assert.match(cover.getCell("A1").value, new RegExp(`^${STAGED_LINE.source}$`));
   assert.equal(cover.getCell("A2").value, "Mandates for DA");
   assert.deepEqual(cover.getCell("B5").value, before.getWorksheet("Cover").getCell("B4").value);
+  assertCoverLine(cover, 2);
   const values = (ws) => ws.getSheetValues().map((r) => (r ? JSON.stringify(r) : null));
   assert.deepEqual(values(after.getWorksheet("Mandates")), values(before.getWorksheet("Mandates")));
   after.eachSheet((ws) => {
-    assert.match(ws.headerFooter.oddHeader, /^&CSTAGING COPY/);
-    assert.match(ws.headerFooter.oddFooter, /^&CSTAGING COPY/);
+    for (const kind of ["oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter"]) {
+      assert.match(ws.headerFooter[kind], new RegExp(`^&C${STAGED_LINE.source}$`), `${ws.name} ${kind}`);
+    }
     assert.equal(ws.properties.tabColor.argb, "FFFBBF24");
   });
-  assert.equal(after.title, "STAGING COPY");
+  assert.equal(after.title, "TEST COPY");
   const noCover = routeModule(ROUTES[3][0], PREVIEW, { xlsx: await sampleXlsx({ cover: false }) });
   const err = console.error;
   console.error = () => {};
@@ -981,10 +1174,21 @@ test("the Excel mark keeps a real export's sheets, filters, frozen panes and lin
     assert.deepEqual(after.worksheets.map((w) => w.name), before.worksheets.map((w) => w.name));
     const coverBefore = before.getWorksheet("Cover");
     const coverAfter = after.getWorksheet("Cover");
-    assert.match(String(coverAfter.getCell("A1").value), /^STAGING COPY/);
+    assert.match(String(coverAfter.getCell("A1").value), new RegExp(`^${STAGED_LINE.source}$`));
+    assertCoverLine(coverAfter, 2);
     coverBefore.eachRow({ includeEmpty: true }, (row, n) => {
-      assert.deepEqual(coverAfter.getRow(n + 1).values, row.values, `Cover row ${n}`);
+      const moved = coverAfter.getRow(n + 1);
+      assert.deepEqual(moved.values, row.values, `Cover row ${n}`);
+      assert.equal(moved.height, row.height, `Cover row ${n} height`);
+      row.eachCell({ includeEmpty: true }, (cell, c) => {
+        assert.deepEqual(moved.getCell(c).style, cell.style, `Cover ${cell.address} style`);
+        assert.equal(moved.getCell(c).isMerged, false, `Cover ${cell.address} not merged`);
+      });
     });
+    assert.equal(coverAfter.getCell("B5").hyperlink, coverBefore.getCell("B4").hyperlink, "the source link moved with its row");
+    assert.deepEqual(coverAfter.columns.map((c) => c.width), coverBefore.columns.map((c) => c.width), "Cover widths");
+    assert.equal(coverAfter.autoFilter, coverBefore.autoFilter, "Cover filter");
+    assert.deepEqual(coverAfter.model.merges, ["A1:B1"], "the only merge on the Cover is the line's");
     for (const ws of before.worksheets.filter((w) => w.name !== "Cover")) {
       const marked = after.getWorksheet(ws.name);
       assert.deepEqual(marked.getSheetValues(), ws.getSheetValues(), ws.name);

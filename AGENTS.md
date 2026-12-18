@@ -37,7 +37,7 @@ The active application has three pieces:
 
 ### Database access — raw `pg`
 
-All DB access goes through the raw `pg` pool in [src/lib/db/db.ts](src/lib/db/db.ts): use `query()` and `transaction()`. The pool connects via Azure's built-in PgBouncer on port 6432 (transaction pooling mode); max 10 connections per Vercel function instance. Write parameterized SQL — no named prepared statements, which is also required for PgBouncer transaction pooling compatibility.
+All DB access goes through the raw `pg` pool in [src/lib/db/db.ts](src/lib/db/db.ts): use `query()` and `transaction()`. The pool connects to Azure Postgres directly on port 5432; max 10 connections per Vercel function instance. Write parameterized SQL — no named prepared statements, which also keeps the code compatible with a transaction-pooling PgBouncer.
 
 Postgres schemas:
 - `mandates_housekeeping.*` — this app's own state (11 tables): `users`, `magic_tokens`, `allowed_domains`, `allowed_reviewers`, `mandate_decisions`, `mandate_comments`, `comment_reads`, `entity_review_mode`, `review_change_responses`, `document_metadata_fallback`, `docx_uploads`.

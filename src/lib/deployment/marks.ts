@@ -33,8 +33,11 @@ export const STAGING_RAIL_TEXT = "Staging: not the live platform";
 export const STAGING_POPOVER_TEXT =
   "This is a staging copy of the Mandate Housekeeping Platform, used to try changes before they go live. Decisions, comments and reviews made here stay here: they never reach entities' records on the live platform or PPBD's exports. Citations and documents are copied from the live platform and may be a few weeks old. Questions: UN80 data team.";
 
-/** The line printed inside a staging Word or Excel file. */
+/** A staging Excel file's title property; the line inside begins with it. */
+export const STAGING_DOCUMENT_TITLE = "TEST COPY";
+
+/** The line printed inside a staging Word or Excel file (Matt, 17 Dec 2026). */
 export function stagingDocumentLine(exportedAt: Date): string {
   const at = exportedAt.toISOString().slice(0, 16).replace("T", " ");
-  return `STAGING COPY: not from the live Mandate Housekeeping Platform. Exported ${at} UTC.`;
+  return `${STAGING_DOCUMENT_TITLE} from the staging platform. Not live data; do not circulate. Exported ${at} UTC.`;
 }

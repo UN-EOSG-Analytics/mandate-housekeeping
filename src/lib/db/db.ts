@@ -31,9 +31,9 @@ const globalForDb = global as unknown as {
 };
 
 /**
- * Ensure sslmode=require is set when connecting via PgBouncer (port 6432).
- * Azure's built-in PgBouncer has a valid cert; rejectUnauthorized handles
- * verification on the Node side, so `require` is sufficient here.
+ * Ensure sslmode=require is set when the URL sets no sslmode. Production and
+ * staging connect to Azure Postgres directly on port 5432; rejectUnauthorized
+ * handles verification on the Node side, so `require` is sufficient here.
  */
 function getConnectionString(): string {
   const url = process.env.DATABASE_URL || "";
@@ -46,23 +46,22 @@ function getConnectionString(): string {
 }
 
 /**
- * Pool configuration for Vercel Serverless → Azure PgBouncer → Azure Postgres
+ * Pool configuration for Vercel Serverless → Azure Postgres
  *
  * Topology:
- *   Vercel fn  →  PgBouncer :6432 (transaction pooling)  →  Postgres :5432
+ *   Vercel fn  →  Postgres :5432 (direct, in production and staging)
  *
- * Because PgBouncer multiplexes virtual connections to a small set of real
- * backend connections, each Vercel instance can hold more connections without
- * exhausting Postgres's limit. PgBouncer is the bottleneck, not Postgres.
+ * Each Vercel function instance holds its own pool, so every instance's
+ * connections count against Postgres's own connection limit.
  *
- * PgBouncer compatibility: the `pg` driver uses unnamed (Parse/Bind/Execute)
- * extended query protocol for parameterized queries — no named prepared
- * statements — so transaction pooling mode works without any extra flags.
+ * The `pg` driver uses the unnamed (Parse/Bind/Execute) extended query
+ * protocol for parameterized queries — no named prepared statements — so the
+ * same code would also run behind a transaction-pooling PgBouncer.
  *
  * Settings:
- * - max: 10  — PgBouncer queues excess; safe across many concurrent fn instances
+ * - max: 10  — per function instance; further queries wait in the pool's queue
  * - idleTimeoutMillis: 10s — release quickly; serverless fns are short-lived
- * - connectionTimeoutMillis: 5s — fail fast if PgBouncer is overloaded
+ * - connectionTimeoutMillis: 5s — fail fast if Postgres does not accept a connection
  * - allowExitOnIdle: true — clean Node exit between invocations
  */
 // Which deployment this is, read at load: an undeclared or contradictory
