@@ -5,9 +5,12 @@ import { AUTH_SECRET } from "@/features/auth/secret";
 
 const COOKIE_NAME = "auth_session";
 
+// A plain email address
+const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+$/;
+
 export async function isAllowedDomain(email: string): Promise<boolean> {
+  if (!EMAIL.test(email)) return false;
   const domain = email.toLowerCase().split("@")[1];
-  if (!domain) return false;
 
   const rows = await query<{ count: string }>(
     `SELECT COUNT(*) as count FROM mandates_housekeeping.allowed_domains WHERE domain = $1`,
