@@ -3,7 +3,7 @@ name = "un-mandates-housekeeping"
 version = "0.1.0"
 description = "UN Mandates Housekeeping"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = [
     "ipykernel>=7.1.0",
     "joblib>=1.4.0",
@@ -16,3 +16,7 @@ dependencies = [
     "python-dotenv>=1.2.1",
     "tqdm>=4.67.1",
 ]
+
+[tool.uv]
+required-version = ">=0.13.4"
+exclude-newer = "7 days"
