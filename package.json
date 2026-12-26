@@ -31,7 +31,7 @@
     "@remotion/media-utils": "^4.0.482",
     "@sentry/nextjs": "^10.76.2",
     "@un-eosg/ui": "github:UN-EOSG-Analytics/ui#551f1990f884c237f284351d37d6d08050ab8bd9",
-    "axios": "^1.18.1",
+    "axios": "^1.22.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
